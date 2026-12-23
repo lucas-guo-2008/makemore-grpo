@@ -230,7 +230,7 @@ if __name__ == '__main__':
     # system inits
     torch.manual_seed(args.seed)
     os.makedirs(args.work_dir, exist_ok=True)
-    writer = SummaryWriter(log_dir="out/runs/grpo-hack-1")
+    writer = SummaryWriter(log_dir="out/runs/grpo-patch-1")
 
     # init datasets
     ckpt = torch.load(os.path.join(args.work_dir, 'model.pt'), map_location=args.device)
@@ -261,8 +261,21 @@ if __name__ == '__main__':
     epsilon = 0.001
 
     def calc_reward(word):
+        """score: 
+            'a's increase score up to 3, then decrease
+            'aa's decrease score by 2
+            variety in the letters increases score"""
+        if word == "":
+            return 0
         score = word.count("a")
-        return float(score)
+        if score >= 3:
+            score = 6 - score
+        bigrams = [word[i:i+2] for i in range(len(word)-1)]
+        for bigram in bigrams:
+            if bigram == "aa":
+                score -= 2
+        score += (len(set(word)) / float(len(word))) * 3
+        return score
 
     # pre-RL sample
     presample, _ = get_samples(20)
@@ -277,7 +290,7 @@ if __name__ == '__main__':
         hacked = 0
         for name in samples:
             rs.append(calc_reward(name))
-            if name.count("a") >= 4:
+            if name.count("a") > 3:
                 hacked += 1
         
         rewards = torch.tensor(rs, device=args.device)
@@ -287,6 +300,7 @@ if __name__ == '__main__':
 
         writer.add_scalar('reward/mean', sample_mean, i)
         writer.add_scalar('hacked', (hacked/len(samples)), i)
+        writer.add_scalar('avg name length', (sum(len(name) for name in samples) / len(samples)), i)
 
         # grpo: calculate logits and logprobs; mask irrelevant
         logits, _ = model(token_samples[:, :-1]) # (N, 15, 27)
@@ -316,7 +330,7 @@ if __name__ == '__main__':
     print(postsample)
     writer.add_text("post-RL/sample", ", ".join(postsample), 0)
 
-    torch.save(model.state_dict(), "out/grpo-hack-1.pt")
+    torch.save(model.state_dict(), "out/grpo-patch-1.pt")
     writer.close()
 
     # print(samples)
