@@ -230,7 +230,7 @@ if __name__ == '__main__':
     # system inits
     torch.manual_seed(args.seed)
     os.makedirs(args.work_dir, exist_ok=True)
-    writer = SummaryWriter(log_dir="out/runs/grpo-1")
+    writer = SummaryWriter(log_dir="out/runs/grpo-hack-1")
 
     # init datasets
     ckpt = torch.load(os.path.join(args.work_dir, 'model.pt'), map_location=args.device)
@@ -261,9 +261,8 @@ if __name__ == '__main__':
     epsilon = 0.001
 
     def calc_reward(word):
-        if len(word) >= 5 and word[-1:] == "a":
-            return 1.0
-        return 0.0
+        score = word.count("a")
+        return float(score)
 
     # pre-RL sample
     presample, _ = get_samples(20)
@@ -275,14 +274,19 @@ if __name__ == '__main__':
         # grpo: sampling N items and calculate reward, advantage
         samples, token_samples = get_samples(num_samples) # strings and (N, 16)
         rs = []
+        hacked = 0
         for name in samples:
             rs.append(calc_reward(name))
+            if name.count("a") >= 4:
+                hacked += 1
+        
         rewards = torch.tensor(rs, device=args.device)
         sample_mean = rewards.mean()
         sample_std = rewards.std() + epsilon
         advantages = (rewards - sample_mean) / sample_std
 
         writer.add_scalar('reward/mean', sample_mean, i)
+        writer.add_scalar('hacked', (hacked/len(samples)), i)
 
         # grpo: calculate logits and logprobs; mask irrelevant
         logits, _ = model(token_samples[:, :-1]) # (N, 15, 27)
@@ -312,7 +316,7 @@ if __name__ == '__main__':
     print(postsample)
     writer.add_text("post-RL/sample", ", ".join(postsample), 0)
 
-    torch.save(model.state_dict(), "out/grpo.pt")
+    torch.save(model.state_dict(), "out/grpo-hack-1.pt")
     writer.close()
 
     # print(samples)
