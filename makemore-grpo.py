@@ -230,7 +230,7 @@ if __name__ == '__main__':
     # system inits
     torch.manual_seed(args.seed)
     os.makedirs(args.work_dir, exist_ok=True)
-    writer = SummaryWriter(log_dir="out/runs/grpo-patch-1")
+    writer = SummaryWriter(log_dir="out/runs/grpo-kl-beta-0.5")
 
     # init datasets
     ckpt = torch.load(os.path.join(args.work_dir, 'model.pt'), map_location=args.device)
@@ -243,10 +243,13 @@ if __name__ == '__main__':
                        n_layer=args.n_layer, n_head=args.n_head,
                        n_embd=args.n_embd, n_embd2=args.n_embd2)
     model = Transformer(config)
+    frozen_model = Transformer(config)
     
     model.to(args.device)
+    frozen_model.to(args.device)
     print(f"model #params: {sum(p.numel() for p in model.parameters())}")
     model.load_state_dict(ckpt)
+    frozen_model.load_state_dict(ckpt)
 
     if args.sample_only:
         print(get_samples(10))
@@ -257,8 +260,9 @@ if __name__ == '__main__':
 
     # grpo configs
     num_samples = 256
-    steps = 100
+    steps = 300
     epsilon = 0.001
+    beta = 0.5
 
     def calc_reward(word):
         """score: 
@@ -312,9 +316,23 @@ if __name__ == '__main__':
         B = A.cumsum(dim=1) # running count, eg (0, 0, 0, 0, 1, 1,...)
         mask = ((B - A) == 0).long() # (1, 1, 1, 1, 1, 0, ...)
 
-        logprobs = t * mask.float() # (N, 15)
-        avg_logprobs = logprobs.sum(dim=1) / mask.sum(dim=1) # (N,)
+        logprobs_masked = t * mask.float() # (N, 15)
+        avg_logprobs = logprobs_masked.sum(dim=1) / mask.sum(dim=1) # (N,)
         loss = -((avg_logprobs * advantages).mean())
+
+        # KL penalty with frozen model
+        with torch.no_grad():
+            frozen_logits, _ = frozen_model(token_samples[:, :-1])
+
+        frozen_logprobs = torch.log_softmax(frozen_logits, dim=-1)
+
+        kl = (logprobs.exp() * (logprobs - frozen_logprobs)).sum(dim=-1)
+        kl = kl * mask.float()
+        kl = (kl.sum(dim=1) / mask.sum(dim=1)).mean()
+        
+        loss = loss + beta * kl
+
+        writer.add_scalar('kl penalty', kl, i)
 
         # grpo: updating using optimizer
         optimizer.zero_grad()
@@ -324,13 +342,14 @@ if __name__ == '__main__':
         print("--------------------------")
         print(f"step {i}: avg reward {sample_mean}")
         print(f"sample names: {samples[:3]}")
+        print(f"kl penalty: {kl}, effective: {kl * beta}")
 
     # post-RL sample
     postsample, _ = get_samples(20)
     print(postsample)
     writer.add_text("post-RL/sample", ", ".join(postsample), 0)
 
-    torch.save(model.state_dict(), "out/grpo-patch-1.pt")
+    torch.save(model.state_dict(), "out/grpo-kl-beta-0.5.pt")
     writer.close()
 
     # print(samples)
